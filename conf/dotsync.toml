@@ -1,0 +1,13 @@
+# dotsync configuration
+
+[sync]
+# staging tree, relative to the repository root
+target = "staging"
+
+[whitelist]
+# paths copied from the source tree; globs are allowed
+include = ["bash/bashrc", "bash/profile", "vim/vimrc", "git/gitconfig", "ssh/config"]
+
+[ignore]
+# expanded paths matching these patterns are skipped
+paths = ["*.swp", "*.bak", "*.local"]

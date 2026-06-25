@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+# dotsync copies whitelisted dotfiles into a staging tree.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=../lib/toml.sh
+. "$ROOT/lib/toml.sh"
+# shellcheck source=../lib/whitelist.sh
+. "$ROOT/lib/whitelist.sh"
+
+usage() {
+  cat <<'EOF'
+usage: dotsync [options]
+
+  -c, --config PATH   config file (default: conf/dotsync.toml)
+  -s, --source DIR    dotfiles tree to read (default: $HOME)
+  -t, --target DIR    staging tree to write (default: sync.target)
+  -d, --dry-run       print the plan without copying
+  -l, --list          print whitelisted paths and exit
+  -h, --help          print this text
+EOF
+}
+
+die() {
+  printf 'dotsync: %s\n' "$1" >&2
+  exit "$2"
+}
+
+main() {
+  local config="$ROOT/conf/dotsync.toml"
+  local source="$HOME"
+  local target=""
+  local dry_run=0
+  local list_only=0
+
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      -c|--config)
+        [ "$#" -ge 2 ] || die "missing value for $1" 1
+        config="$2"
+        shift 2
+        ;;
+      -s|--source)
+        [ "$#" -ge 2 ] || die "missing value for $1" 1
+        source="$2"
+        shift 2
+        ;;
+      -t|--target)
+        [ "$#" -ge 2 ] || die "missing value for $1" 1
+        target="$2"
+        shift 2
+        ;;
+      -d|--dry-run)
+        dry_run=1
+        shift
+        ;;
+      -l|--list)
+        list_only=1
+        shift
+        ;;
+      -h|--help)
+        usage
+        return 0
+        ;;
+      *)
+        die "unknown option: $1" 1
+        ;;
+    esac
+  done
+
+  [ -r "$config" ] || die "cannot read config: $config" 2
+
+  local target_default
+  target_default="$(toml_get "$config" sync target)" || die "missing sync.target" 2
+  if [ -z "$target" ]; then
+    target="$ROOT/$target_default"
+  fi
+
+  local -a includes=()
+  local entry
+  while IFS= read -r entry; do
+    includes+=("$entry")
+  done < <(toml_list "$config" whitelist include || true)
+  [ "${#includes[@]}" -gt 0 ] || die "whitelist.include is empty" 2
+
+  local -a ignores=()
+  while IFS= read -r entry; do
+    ignores+=("$entry")
+  done < <(toml_list "$config" ignore paths || true)
+
+  if [ "$list_only" -eq 1 ]; then
+    for entry in "${includes[@]}"; do
+      printf '%s\n' "$entry"
+    done
+    return 0
+  fi
+
+  [ -d "$source" ] || die "source tree not found: $source" 3
+
+  local manifest="$target/manifest.txt"
+  if [ "$dry_run" -eq 0 ]; then
+    mkdir -p "$target"
+    : > "$manifest"
+  fi
+
+  local rel found
+  for entry in "${includes[@]}"; do
+    found=0
+    while IFS= read -r rel; do
+      if whitelist_ignored "$rel" ${ignores[@]+"${ignores[@]}"}; then
+        found=1
+        printf 'skip %s (ignored)\n' "$rel"
+        continue
+      fi
+      found=1
+      if [ "$dry_run" -eq 1 ]; then
+        printf 'plan %s -> %s/%s\n' "$rel" "${target#"$ROOT"/}" "$rel"
+        continue
+      fi
+      mkdir -p "$target/$(dirname "$rel")"
+      cp -p "$source/$rel" "$target/$rel"
+      printf '%s\t%s\n' "$rel" "$(cksum < "$source/$rel" | cut -d' ' -f1)" >> "$manifest"
+      printf 'copy %s\n' "$rel"
+    done < <(whitelist_expand "$source" "$entry")
+    if [ "$found" -eq 0 ]; then
+      printf 'skip %s (absent)\n' "$entry"
+    fi
+  done
+
+  if [ "$dry_run" -eq 0 ]; then
+    printf 'wrote %s\n' "${manifest#"$ROOT"/}"
+  fi
+  return 0
+}
+
+main "$@"
